@@ -1,0 +1,82 @@
+# Reference pod deployment that satisfies the RESTRICTED Pod Security Standard
+# Use this as the template for all production workloads
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secure-workload-reference
+  namespace: backend
+  labels:
+    app: secure-workload-reference
+    environment: prod
+    owner: platform-team
+    team: platform
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: secure-workload-reference
+  template:
+    metadata:
+      labels:
+        app: secure-workload-reference
+        environment: prod
+        owner: platform-team
+        team: platform
+    spec:
+      # ── Pod-level security context ──────────────────────────────────────────
+      securityContext:
+        runAsNonRoot: true        # Required by restricted PSS
+        runAsUser: 10001          # Non-zero UID
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault    # Required by restricted PSS
+
+      automountServiceAccountToken: false   # Opt in explicitly if needed
+
+      # ── No service account token unless required ─────────────────────────────
+      serviceAccountName: secure-workload-sa
+
+      containers:
+        - name: app
+          image: "ECR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/myapp:v1.2.3"
+          imagePullPolicy: Always
+
+          # ── Container-level security context ─────────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false   # Required by restricted PSS
+            readOnlyRootFilesystem: true       # Required by restricted PSS
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop: ["ALL"]                    # Required by restricted PSS
+              # add: ["NET_BIND_SERVICE"]      # Only if port < 1024 needed
+
+          ports:
+            - containerPort: 8080
+              name: http
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+          # Tmp dir as tmpfs — not on disk
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /app/cache
+
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: cache
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi

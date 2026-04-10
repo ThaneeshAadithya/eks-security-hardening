@@ -1,0 +1,121 @@
+# OPA Gatekeeper ConstraintTemplates
+# These enforce the same policies as the Rego files but via Gatekeeper admission control
+# Apply: kubectl apply -f opa/gatekeeper/constraint-templates.yaml
+
+---
+# Template 1: Require approved image registries
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sapprovedregistries
+  annotations:
+    description: "Requires all container images to come from approved registries"
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sApprovedRegistries
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            allowedRegistries:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sapprovedregistries
+        import future.keywords.contains
+        import future.keywords.if
+
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          not any_approved(container.image, input.parameters.allowedRegistries)
+          msg := sprintf("Container '%v' uses unapproved image '%v'",
+            [container.name, container.image])
+        }
+
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.initContainers[_]
+          not any_approved(container.image, input.parameters.allowedRegistries)
+          msg := sprintf("InitContainer '%v' uses unapproved image '%v'",
+            [container.name, container.image])
+        }
+
+        any_approved(image, registries) if {
+          some registry in registries
+          startswith(image, registry)
+        }
+---
+# Template 2: Require resource limits
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8srequireresourcelimits
+  annotations:
+    description: "All containers must have CPU and memory requests and limits"
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sRequireResourceLimits
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8srequireresourcelimits
+        import future.keywords.contains
+        import future.keywords.if
+
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.memory
+          msg := sprintf("Container '%v' has no memory limit", [container.name])
+        }
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.cpu
+          msg := sprintf("Container '%v' has no CPU limit", [container.name])
+        }
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          not container.resources.requests.memory
+          msg := sprintf("Container '%v' has no memory request", [container.name])
+        }
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          not container.resources.requests.cpu
+          msg := sprintf("Container '%v' has no CPU request", [container.name])
+        }
+---
+# Template 3: No privileged containers
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8snoprivileged
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sNoPrivileged
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8snoprivileged
+        import future.keywords.contains
+        import future.keywords.if
+
+        violation contains {"msg": msg} if {
+          container := input.review.object.spec.containers[_]
+          container.securityContext.privileged == true
+          msg := sprintf("Container '%v' is privileged — not permitted", [container.name])
+        }
+        violation contains {"msg": msg} if {
+          input.review.object.spec.hostPID == true
+          msg := "hostPID is not allowed"
+        }
+        violation contains {"msg": msg} if {
+          input.review.object.spec.hostNetwork == true
+          msg := "hostNetwork is not allowed"
+        }

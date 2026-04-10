@@ -1,0 +1,211 @@
+# Custom Falco Rules — production-grade runtime threat detection
+# These complement the default Falco ruleset
+# Priority levels: EMERGENCY, ALERT, CRITICAL, ERROR, WARNING, NOTICE, INFO, DEBUG
+
+- list: trusted_images
+  items:
+    - "ECR_REGISTRY/backend-api"
+    - "ECR_REGISTRY/auth-service"
+    - "ECR_REGISTRY/payment-service"
+    - "nginx"
+    - "redis"
+
+- list: allowed_shell_containers
+  items:
+    - "debug-tools"
+    - "troubleshoot"
+
+- list: sensitive_file_paths
+  items:
+    - /etc/shadow
+    - /etc/sudoers
+    - /root/.ssh
+    - /var/run/secrets/kubernetes.io/serviceaccount/token
+    - /run/secrets/eks.amazonaws.com/serviceaccount/token
+
+- list: crypto_mining_programs
+  items: [minerd, cpuminer, xmrig, ccminer, cgminer, bfgminer, stratum]
+
+################################################################################
+# Rule 1 — Shell spawned in container (critical — likely intrusion or debug)
+################################################################################
+- rule: Shell Spawned in Container
+  desc: |
+    A shell was spawned in a running container. This is almost always suspicious
+    in production. Legitimate debugging should use ephemeral debug containers.
+  condition: >
+    spawned_process
+    and container
+    and container.image.repository != ""
+    and proc.name in (shell_binaries)
+    and not proc.pname in (shell_binaries, cron_binaries)
+    and not container.image.repository in (allowed_shell_containers)
+  output: >
+    Shell spawned in container
+    (user=%user.name user_loginuid=%user.loginuid
+     container=%container.name image=%container.image.repository
+     shell=%proc.name parent=%proc.pname
+     cmdline=%proc.cmdline pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: CRITICAL
+  tags: [container, shell, attack, mitre_execution]
+
+################################################################################
+# Rule 2 — Privilege escalation attempt
+################################################################################
+- rule: Privilege Escalation Detected
+  desc: A process attempted to gain elevated privileges via setuid/setgid or sudo
+  condition: >
+    spawned_process
+    and container
+    and (proc.name = sudo or proc.name = su
+         or evt.type = setuid and evt.rawres >= 0 and user.uid != 0)
+  output: >
+    Privilege escalation in container
+    (user=%user.name container=%container.name
+     proc=%proc.name pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: CRITICAL
+  tags: [container, privilege_escalation, mitre_privilege_escalation]
+
+################################################################################
+# Rule 3 — Write to sensitive filesystem paths
+################################################################################
+- rule: Write to Sensitive File
+  desc: A process wrote to a sensitive file that should be read-only in containers
+  condition: >
+    open_write
+    and container
+    and fd.name pmatch (sensitive_file_paths)
+    and not proc.name in (update_passwd_binaries)
+  output: >
+    Sensitive file written in container
+    (user=%user.name file=%fd.name container=%container.name
+     proc=%proc.name pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: ALERT
+  tags: [container, filesystem, mitre_persistence]
+
+################################################################################
+# Rule 4 — Kubernetes service account token read from unexpected process
+################################################################################
+- rule: Unexpected K8s Token Access
+  desc: |
+    A process read the Kubernetes service account token from an unexpected location.
+    This could indicate credential theft or container escape.
+  condition: >
+    open_read
+    and container
+    and fd.name startswith /run/secrets/eks.amazonaws.com
+    and not proc.name in (java, python3, python, node, ruby, go)
+  output: >
+    Kubernetes/IRSA token read by unexpected process
+    (user=%user.name proc=%proc.name file=%fd.name
+     container=%container.name pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: CRITICAL
+  tags: [container, credential_access, mitre_credential_access]
+
+################################################################################
+# Rule 5 — Outbound connection to crypto mining pools
+################################################################################
+- rule: Crypto Mining Outbound Connection
+  desc: Container making outbound connection to known crypto mining ports/IPs
+  condition: >
+    outbound
+    and container
+    and (fd.sport in (3333, 4444, 8333, 14444, 14433)
+         or proc.name in (crypto_mining_programs))
+  output: >
+    Crypto mining connection detected
+    (container=%container.name proc=%proc.name
+     dest=%fd.rip:%fd.rport pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: ALERT
+  tags: [container, cryptomining, mitre_impact]
+
+################################################################################
+# Rule 6 — Unexpected network tool usage
+################################################################################
+- rule: Network Tool Launched in Container
+  desc: |
+    A network scanning/reconnaissance tool was launched in a container.
+    Legitimate containers should not need nmap, netcat, curl (unless it's an init tool).
+  condition: >
+    spawned_process
+    and container
+    and proc.name in (nmap, masscan, nc, netcat, ncat, socat, tcpdump)
+  output: >
+    Network tool launched in container
+    (user=%user.name proc=%proc.name container=%container.name
+     pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: WARNING
+  tags: [container, network, mitre_discovery]
+
+################################################################################
+# Rule 7 — Container running as root
+################################################################################
+- rule: Container Running as Root
+  desc: A container is running as root user (UID 0). This violates security policy.
+  condition: >
+    container.privileged = false
+    and user.uid = 0
+    and container
+    and spawned_process
+    and proc.name != "pause"
+  output: >
+    Container process running as root
+    (container=%container.name proc=%proc.name
+     pod=%k8s.pod.name ns=%k8s.ns.name image=%container.image.repository)
+  priority: WARNING
+  tags: [container, privilege, cis]
+
+################################################################################
+# Rule 8 — Kubectl/AWS CLI inside container
+################################################################################
+- rule: Unexpected Cloud CLI in Container
+  desc: |
+    kubectl, aws, or helm was executed inside a running container.
+    This may indicate a compromised container attempting cluster control.
+  condition: >
+    spawned_process
+    and container
+    and proc.name in (kubectl, aws, helm, eksctl, terraform)
+  output: >
+    Cloud/orchestration CLI executed in container
+    (proc=%proc.name container=%container.name
+     cmdline=%proc.cmdline pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: ALERT
+  tags: [container, lateral_movement, mitre_lateral_movement]
+
+################################################################################
+# Rule 9 — Unexpected outbound on non-standard ports
+################################################################################
+- rule: Unexpected Egress Port
+  desc: |
+    Container making outbound connection on a port not in the expected list.
+    May indicate C2 communication or data exfiltration.
+  condition: >
+    outbound
+    and container
+    and not fd.sport in (80, 443, 8080, 8443, 5432, 3306, 6379, 9092, 2181)
+    and not k8s.ns.name in (kube-system, monitoring, falco)
+  output: >
+    Unexpected outbound port from container
+    (container=%container.name proc=%proc.name
+     port=%fd.sport dest=%fd.rip pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: NOTICE
+  tags: [container, network, egress]
+
+################################################################################
+# Rule 10 — Untrusted image running in production
+################################################################################
+- rule: Untrusted Image in Production
+  desc: A container image from outside the approved ECR registry is running
+  condition: >
+    container
+    and k8s.ns.name in (prod, production, backend, payments, auth)
+    and not container.image.repository startswith "ECR_REGISTRY/"
+    and not container.image.repository in (trusted_images)
+    and proc.name != pause
+  output: >
+    Untrusted container image running in production namespace
+    (image=%container.image.repository container=%container.name
+     pod=%k8s.pod.name ns=%k8s.ns.name)
+  priority: CRITICAL
+  tags: [container, supply_chain, mitre_execution]

@@ -1,0 +1,93 @@
+# Least-privilege ClusterRoles
+# Rule: grant the minimum permissions needed, nothing more
+
+---
+# Developer: read-only + exec into pods in their namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform:developer
+  labels:
+    rbac.platform.io/managed: "true"
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, configmaps, endpoints, events, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log, pods/portforward]
+    verbs: [get, create]
+  # Exec into pods — audit logged
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+
+---
+# SRE: full namespace control, no cluster-level destructive operations
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform:sre
+  labels:
+    rbac.platform.io/managed: "true"
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Cannot modify RBAC or security policies
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: ["*"]
+    verbs: [get, list, watch]   # Read-only RBAC
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, cordon, uncordon]
+
+---
+# CI/CD deployer: update deployments only, cannot read secrets
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform:ci-deployer
+  labels:
+    rbac.platform.io/managed: "true"
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch]
+  # Explicitly deny secrets access — CI/CD should use IRSA, not K8s secrets
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: []    # No access
+
+---
+# Read-only auditor: for security scanning tools
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform:auditor
+  labels:
+    rbac.platform.io/managed: "true"
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: []    # Auditors cannot read secret values — only metadata

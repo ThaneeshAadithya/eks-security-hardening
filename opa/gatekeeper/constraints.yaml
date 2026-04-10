@@ -1,0 +1,52 @@
+# Gatekeeper Constraints — enforce the templates above
+# Dry-run mode in dev, Deny mode in prod
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sApprovedRegistries
+metadata:
+  name: approved-registries-prod
+spec:
+  enforcementAction: deny    # Change to "dryrun" for testing first
+  match:
+    kinds:
+      - apiGroups: ["apps"]
+        kinds: ["Deployment", "StatefulSet", "DaemonSet"]
+    namespaces:
+      - backend
+      - payments
+      - auth
+      - notifications
+  parameters:
+    allowedRegistries:
+      - "ECR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
+      - "registry.k8s.io"
+      - "public.ecr.aws"
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sRequireResourceLimits
+metadata:
+  name: require-resource-limits-all
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: ["apps"]
+        kinds: ["Deployment", "StatefulSet", "DaemonSet"]
+    excludedNamespaces:
+      - kube-system
+      - monitoring
+      - falco
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sNoPrivileged
+metadata:
+  name: no-privileged-all
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: ["", "apps"]
+        kinds: ["Pod", "Deployment", "StatefulSet", "DaemonSet"]
+    excludedNamespaces:
+      - kube-system
+      - falco

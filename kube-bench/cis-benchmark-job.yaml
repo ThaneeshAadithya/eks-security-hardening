@@ -1,0 +1,69 @@
+# kube-bench CIS Kubernetes Benchmark Job
+# Run against EKS to see current compliance score
+# https://github.com/aquasecurity/kube-bench
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kube-bench
+  namespace: kube-bench
+  annotations:
+    description: "CIS Kubernetes Benchmark — run weekly or after cluster changes"
+spec:
+  template:
+    spec:
+      hostPID: true          # Required to inspect host processes
+      hostNetwork: true      # Required for network checks
+      restartPolicy: Never
+      containers:
+        - name: kube-bench
+          image: aquasec/kube-bench:latest
+          command: ["kube-bench"]
+          args:
+            - "--benchmark"
+            - "eks-1.4.0"           # EKS-specific benchmark
+            - "--json"              # JSON output for parsing
+            - "--outputfile"
+            - "/tmp/kube-bench-results.json"
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: var-lib-kubelet
+              mountPath: /var/lib/kubelet
+              readOnly: true
+            - name: etc-systemd
+              mountPath: /etc/systemd
+              readOnly: true
+            - name: etc-kubernetes
+              mountPath: /etc/kubernetes
+              readOnly: true
+            - name: results
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: var-lib-kubelet
+          hostPath:
+            path: /var/lib/kubelet
+        - name: etc-systemd
+          hostPath:
+            path: /etc/systemd
+        - name: etc-kubernetes
+          hostPath:
+            path: /etc/kubernetes
+        - name: results
+          emptyDir: {}
+      tolerations:
+        - operator: Exists    # Run on any node
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-bench

@@ -1,0 +1,93 @@
+# Falco Helm values — production configuration
+# helm install falco falcosecurity/falco -n falco -f values.yaml
+
+image:
+  tag: "0.38.0"
+
+# Run as DaemonSet — one Falco per node
+driver:
+  kind: ebpf    # eBPF driver — no kernel module required on EKS
+
+# Load custom rules from ConfigMap
+customRules:
+  custom-rules.yaml: |
+    # Loaded from falco/rules/custom-rules.yaml via ConfigMap
+
+# Falco configuration
+falco:
+  rules_file:
+    - /etc/falco/falco_rules.yaml
+    - /etc/falco/falco_rules.local.yaml
+    - /etc/falco/rules.d
+
+  # JSON output for structured log ingestion
+  json_output: true
+  json_include_output_property: true
+  json_include_tags_property: true
+
+  # Log level
+  log_level: info
+  log_stderr: true
+
+  # Output to stdout (captured by FluentBit/CloudWatch)
+  stdout_output:
+    enabled: true
+
+  # HTTP output to Falco Sidekick
+  http_output:
+    enabled: true
+    url: "http://falco-falcosidekick:2801"
+
+  # Tuning — reduce noise from known-good system calls
+  syscall_event_drops:
+    actions:
+      - log
+      - alert
+    rate: 0.03333
+    max_burst: 10
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+# Tolerate all nodes including system nodes
+tolerations:
+  - operator: Exists
+    effect: NoSchedule
+  - operator: Exists
+    effect: NoExecute
+
+# Run on all nodes
+affinity: {}
+
+# Falco Sidekick — routes alerts to Slack/PagerDuty/CloudWatch
+falcosidekick:
+  enabled: true
+  config:
+    slack:
+      webhookurl: "${SLACK_WEBHOOK_URL}"
+      channel: "#security-alerts"
+      username: "Falco"
+      icon: ":warning:"
+      minimumpriority: "warning"
+      messageformat: |
+        :rotating_light: *Falco Alert* [{priority}]
+        *Rule:* {rule}
+        *Container:* {output_fields.container.name}
+        *Pod:* {output_fields.k8s.pod.name}
+        *Namespace:* {output_fields.k8s.ns.name}
+        *Detail:* {output}
+
+    pagerduty:
+      routingkey: "${PAGERDUTY_ROUTING_KEY}"
+      minimumpriority: "critical"
+
+    cloudwatchlogs:
+      loggroup: "/aws/eks/${CLUSTER_NAME}/falco"
+      logstream: "falco-alerts"
+      minimumpriority: "notice"
+      region: "us-east-1"

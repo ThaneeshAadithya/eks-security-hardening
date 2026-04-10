@@ -1,0 +1,16 @@
+.terraform/
+.terraform.lock.hcl
+*.tfplan
+*.tfstate
+*.tfstate.backup
+*.env
+.env.*
+kubeconfig
+*.pem
+*.key
+trivy-results*.sarif
+trivy-results*.json
+sbom-*.json
+.DS_Store
+.vscode/
+.idea/

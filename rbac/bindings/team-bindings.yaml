@@ -1,0 +1,54 @@
+# RoleBindings — bind ClusterRoles to teams per namespace
+# Principle: bind at namespace scope where possible, not cluster scope
+
+---
+# Backend developers can read/exec in backend namespace only
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backend-developers
+  namespace: backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform:developer
+subjects:
+  - kind: Group
+    name: backend-developers
+    apiGroup: rbac.authorization.k8s.io
+---
+# SRE team has full access to all application namespaces
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sre-team-backend
+  namespace: backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform:sre
+subjects:
+  - kind: Group
+    name: sre-team
+    apiGroup: rbac.authorization.k8s.io
+---
+# CI/CD service account can deploy to backend namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ci-deployer-backend
+  namespace: backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform:ci-deployer
+subjects:
+  - kind: ServiceAccount
+    name: ci-deploy-sa
+    namespace: kube-system
+---
+# DENY: No developer has cluster-admin (this is documented to show what NOT to do)
+# cluster-admin should only be held by:
+# - Break-glass emergency role (MFA-required, time-limited)
+# - Cluster provisioning automation (Terraform role)
+# If you see any binding to cluster-admin outside kube-system, investigate immediately.

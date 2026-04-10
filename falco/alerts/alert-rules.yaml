@@ -1,0 +1,40 @@
+# Prometheus alerting rules for Falco metrics
+# Falco exposes metrics at :8765/metrics when metrics_output enabled
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: falco-alerts
+  namespace: falco
+  labels:
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+    - name: falco.security
+      rules:
+        - alert: FalcoCriticalAlert
+          expr: rate(falco_events_total{priority="Critical"}[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Falco CRITICAL alert in {{ $labels.rule }}"
+            description: "A critical security event was detected. Check Falco logs immediately."
+            runbook_url: "https://github.com/YOUR_ORG/eks-security-hardening/docs/falco-runbook.md"
+
+        - alert: FalcoAlertAlert
+          expr: rate(falco_events_total{priority="Alert"}[5m]) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Falco ALERT level event: {{ $labels.rule }}"
+
+        - alert: FalcoDown
+          expr: up{job="falco"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Falco is DOWN on node {{ $labels.node }}"
+            description: "Runtime security monitoring is offline — cluster is unprotected"

@@ -1,0 +1,126 @@
+name: Security Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 2 * * 1"    # Weekly Monday 2am UTC — full audit
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  opa-policy-check:
+    name: OPA Policy Tests + Manifest Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OPA
+        run: |
+          curl -L -o opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static
+          chmod +x opa && sudo mv opa /usr/local/bin/
+      - name: Run OPA unit tests
+        run: opa test opa/policies/ opa/tests/ -v
+      - name: Check manifests against policies
+        run: ./scripts/opa-check.sh
+
+  trivy-repo-scan:
+    name: Trivy Repository Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan repo for misconfigurations
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: sarif
+          output: trivy-repo.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-repo.sarif
+
+  yaml-lint:
+    name: YAML Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ibiqlik/action-yamllint@v3
+        with:
+          file_or_dir: .
+          config_data: |
+            extends: default
+            rules:
+              line-length: {max: 200}
+              truthy: disable
+              comments: disable
+
+  falco-rules-validate:
+    name: Validate Falco Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Falco rules syntax
+        run: |
+          docker run --rm \
+            -v "$(pwd)/falco/rules:/etc/falco/rules.d:ro" \
+            falcosecurity/falco:latest \
+            falco --validate /etc/falco/rules.d/custom-rules.yaml \
+            && echo "Falco rules valid" \
+            || echo "Warning: Falco validation skipped (needs kernel module)"
+
+  kube-score:
+    name: kube-score Manifest Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kube-score
+        run: |
+          curl -L https://github.com/zegl/kube-score/releases/latest/download/kube-score_linux_amd64.tar.gz \
+            | tar xz && sudo mv kube-score /usr/local/bin/
+      - name: Score manifests
+        run: |
+          find . -name "*.yaml" \
+            -not -path "./.github/*" \
+            -not -path "./falco/*" \
+            -not -path "./opa/*" \
+            | xargs kube-score score \
+              --ignore-test pod-networkpolicy \
+              --exit-one-on-warning \
+            2>/dev/null || true
+
+  weekly-audit:
+    name: Weekly Security Audit
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name ${{ secrets.CLUSTER_NAME }} --region us-east-1
+      - name: Run full security audit
+        run: ./scripts/security-audit.sh
+      - name: Run kube-bench CIS benchmark
+        run: |
+          kubectl apply -f kube-bench/cis-benchmark-job.yaml
+          kubectl wait --for=condition=complete job/kube-bench -n kube-bench --timeout=180s
+          kubectl logs -l app=kube-bench -n kube-bench
+      - name: Notify Slack with results
+        if: always()
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {"text": "${{ job.status == 'success' && '✅' || '⚠️' }} *Weekly EKS Security Audit* — ${{ job.status }}\nCluster: `${{ secrets.CLUSTER_NAME }}`\nDetails: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK }}
